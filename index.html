@@ -3,22 +3,22 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no" />
-  <title>WebXR SLAM Demo — Multiple Objects (Box / Chair / Table / Product)</title>
+  <title>WebAR SLAM Demo (Zappar) — Box / Chair / Table / Product</title>
+  <script src="https://libs.zapworks.com/webxr/7.0.7/zappar.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.158.0/build/three.min.js"></script>
   <style>
     html,body{height:100%;margin:0;background:#000}
-    #info{
-      position:fixed;left:12px;top:12px;z-index:10;color:#fff;font-family:sans-serif;background:rgba(0,0,0,0.45);padding:10px;border-radius:8px;max-width:320px
-    }
+    #info{position:fixed;left:12px;top:12px;z-index:10;color:#fff;font-family:sans-serif;background:rgba(0,0,0,0.45);padding:10px;border-radius:8px;max-width:320px}
     .btn{display:inline-block;margin:6px 6px 0 0;padding:6px 10px;background:#1b1b1b;color:#fff;border-radius:6px;font-size:14px;cursor:pointer}
     #hint{font-size:13px;opacity:0.95}
     #overlay{position:fixed;left:0;right:0;bottom:12px;z-index:10;text-align:center}
     .control{display:inline-block;backdrop-filter:blur(4px);background:rgba(255,255,255,0.06);padding:8px 10px;border-radius:8px;color:#fff;margin:0 6px}
-    canvas{width:100%;height:100%}
+    canvas{width:100%;height:100%;touch-action:none;}
   </style>
 </head>
 <body>
   <div id="info">
-    <div style="font-weight:600;margin-bottom:6px">WebXR SLAM Demo — place & manipulate objects</div>
+    <div style="font-weight:600;margin-bottom:6px">WebAR SLAM Demo (Zappar) — place & manipulate objects</div>
     <div id="hint">Tap to place selected item. Use two fingers to scale/rotate. Single finger drag rotates selected object. Tap empty space to deselect.</div>
     <div style="margin-top:8px">
       <button id="selBox" class="btn">Select Box</button>
@@ -34,23 +34,50 @@
 
   <div id="overlay"></div>
 
-  <script type="module">
-    import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.158.0/build/three.module.js';
-    import { ARButton } from 'https://cdn.jsdelivr.net/npm/three@0.158.0/examples/jsm/webxr/ARButton.js';
+  <script>
+    // Setup Zappar THREE.js Renderer and Camera
+    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    renderer.setPixelRatio(window.devicePixelRatio);
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    document.body.appendChild(renderer.domElement);
 
-    let camera, scene, renderer;
-    let controller;
-    let reticle;
-    let hitTestSource = null;
-    let localSpace = null;
+    // Set up Zappar XR session
+    const zapparCamera = new Zappar.Camera();
+    const camera = new THREE.PerspectiveCamera();
+    camera.matrixAutoUpdate = false;
 
-    // Models as prototypes (no external assets) -------------------------------------------------
+    const scene = new THREE.Scene();
+    const light = new THREE.HemisphereLight(0xffffff, 0xbbbbff, 1);
+    scene.add(light);
+
+    // Set up Zappar pipeline (for SLAM/world tracking)
+    const pipeline = new Zappar.Pipeline();
+    renderer.xr.enabled = false; // not using three.js XR, using Zappar
+
+    // Start Zappar camera
+    zapparCamera.start(true);
+
+    // Manage world anchors
+    const anchorGroup = new Zappar.WorldTrackingGroup('default', pipeline);
+    scene.add(anchorGroup);
+
+    // Reticle object
+    let reticleObj;
+    function makeReticle() {
+      const ring = new THREE.RingGeometry(0.08,0.1,32).rotateX(-Math.PI/2);
+      const mat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+      return new THREE.Mesh(ring, mat);
+    }
+    reticleObj = makeReticle();
+    anchorGroup.add(reticleObj);
+    reticleObj.visible = false;
+
+    // Prototypes
     function makeBox() {
       const g = new THREE.BoxGeometry(0.2, 0.2, 0.2);
       const m = new THREE.MeshStandardMaterial({ metalness: 0.2, roughness: 0.6, color: 0x2ecc71 });
       return new THREE.Mesh(g, m);
     }
-
     function makeChair() {
       const group = new THREE.Group();
       const seat = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.05, 0.3), new THREE.MeshStandardMaterial({ color: 0x8e44ad }));
@@ -61,12 +88,7 @@
       group.add(back);
       const legGeo = new THREE.BoxGeometry(0.05, 0.15, 0.05);
       const legMat = new THREE.MeshStandardMaterial({ color: 0x5d2f70 });
-      const legs = [
-        new THREE.Mesh(legGeo, legMat),
-        new THREE.Mesh(legGeo, legMat),
-        new THREE.Mesh(legGeo, legMat),
-        new THREE.Mesh(legGeo, legMat),
-      ];
+      const legs = [new THREE.Mesh(legGeo, legMat), new THREE.Mesh(legGeo, legMat), new THREE.Mesh(legGeo, legMat), new THREE.Mesh(legGeo, legMat)];
       legs[0].position.set(0.12, 0.075, 0.12);
       legs[1].position.set(-0.12, 0.075, 0.12);
       legs[2].position.set(0.12, 0.075, -0.12);
@@ -75,7 +97,6 @@
       group.scale.set(1,1,1);
       return group;
     }
-
     function makeTable() {
       const group = new THREE.Group();
       const top = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.03, 0.5), new THREE.MeshStandardMaterial({ color: 0xd35400 }));
@@ -91,9 +112,7 @@
       legs.forEach(l=>group.add(l));
       return group;
     }
-
     function makeProduct() {
-      // simple product: cylinder + label (texture-free)
       const group = new THREE.Group();
       const cy = new THREE.Mesh(new THREE.CylinderGeometry(0.12,0.12,0.2,32), new THREE.MeshStandardMaterial({ color: 0x3498db, metalness:0.3, roughness:0.4 }));
       cy.position.y = 0.12;
@@ -102,126 +121,66 @@
       cap.rotation.x = -Math.PI/2; cap.position.y = 0.22; group.add(cap);
       return group;
     }
-    // -----------------------------------------------------------------------------------------
 
-    let prototypeType = 'box'; // default
+    let prototypeType = 'box';
     let prototypes = {
-      box: makeBox(),
-      chair: makeChair(),
-      table: makeTable(),
-      product: makeProduct()
+      box: makeBox,
+      chair: makeChair,
+      table: makeTable,
+      product: makeProduct
     };
 
-    // Scene & renderer init ------------------------------------------------------------------
-    init();
-    function init(){
-      scene = new THREE.Scene();
-      camera = new THREE.PerspectiveCamera(70, window.innerWidth/window.innerHeight, 0.01, 20);
+    window.placedObjects = [];
+    window.selectedObject = null;
 
-      renderer = new THREE.WebGLRenderer({ antialias:true, alpha:true });
-      renderer.setPixelRatio(window.devicePixelRatio);
+    // UI Event handlers
+    document.getElementById('selBox').addEventListener('click', ()=>prototypeType='box');
+    document.getElementById('selChair').addEventListener('click', ()=>prototypeType='chair');
+    document.getElementById('selTable').addEventListener('click', ()=>prototypeType='table');
+    document.getElementById('selProduct').addEventListener('click', ()=>prototypeType='product');
+    document.getElementById('reset').addEventListener('click', resetScene);
+    document.getElementById('snap').addEventListener('click', snapshot);
+
+    setupTouchGestures();
+
+    window.addEventListener('resize', ()=>{
       renderer.setSize(window.innerWidth, window.innerHeight);
-      renderer.xr.enabled = true;
-      document.body.appendChild(renderer.domElement);
+    });
 
-      // AR button with hit-test requirement
-      document.body.appendChild(ARButton.createButton(renderer, { requiredFeatures: ['hit-test'] }));
-
-      // Lights
-      const hemi = new THREE.HemisphereLight(0xffffff, 0xbbbbff, 1);
-      scene.add(hemi);
-      const dir = new THREE.DirectionalLight(0xffffff, 0.6);
-      dir.position.set(0.5, 1, 0.5);
-      scene.add(dir);
-
-      // Reticle
-      const ring = new THREE.RingGeometry(0.08,0.1,32).rotateX(-Math.PI/2);
-      const mat = new THREE.MeshBasicMaterial({ color: 0xffffff });
-      reticle = new THREE.Mesh(ring, mat);
-      reticle.matrixAutoUpdate = false;
-      reticle.visible = false;
-      scene.add(reticle);
-
-      // Controller for select
-      controller = renderer.xr.getController(0);
-      controller.addEventListener('select', onSelect);
-      scene.add(controller);
-
-      // Interaction state
-      window.placedObjects = []; // public for debug
-      window.selectedObject = null;
-
-      // UI handlers
-      document.getElementById('selBox').addEventListener('click', ()=>prototypeType='box');
-      document.getElementById('selChair').addEventListener('click', ()=>prototypeType='chair');
-      document.getElementById('selTable').addEventListener('click', ()=>prototypeType='table');
-      document.getElementById('selProduct').addEventListener('click', ()=>prototypeType='product');
-      document.getElementById('reset').addEventListener('click', resetScene);
-      document.getElementById('snap').addEventListener('click', snapshot);
-
-      // Touch gestures
-      setupTouchGestures();
-
-      window.addEventListener('resize', ()=>{
-        camera.aspect = window.innerWidth/window.innerHeight;
-        camera.updateProjectionMatrix();
-        renderer.setSize(window.innerWidth, window.innerHeight);
-      });
-
-      // --- Fix: Reset hitTestSource and localSpace when session ends ---
-      renderer.xr.addEventListener('sessionend', () => {
-        hitTestSource = null;
-        localSpace = null;
-        if (reticle) reticle.visible = false;
-      });
-      // ---------------------------------------------------------------
-
-      renderer.setAnimationLoop(render);
+    // World tracking: placement logic (using Zappar's anchor)
+    function raycastGround() {
+      // Simply set reticle at center (you can add plane tracking if needed)
+      // For Zappar, use anchor pose or default center
+      reticleObj.position.set(0,0, -1); // 1m ahead, origin world
+      reticleObj.visible = true;
     }
 
-    function onSelect(){
-      if(!reticle.visible) return;
-      // clone selected prototype
-      const proto = prototypes[prototypeType];
-      // Always clone from the "factory" instead of reusing current instance
-      let freshProto;
-      switch (prototypeType) {
-        case 'box': freshProto = makeBox(); break;
-        case 'chair': freshProto = makeChair(); break;
-        case 'table': freshProto = makeTable(); break;
-        case 'product': freshProto = makeProduct(); break;
-        default: freshProto = makeBox();
-      }
-      const clone = freshProto.clone(true);
-      clone.position.setFromMatrixPosition(reticle.matrix);
-      clone.quaternion.setFromRotationMatrix(reticle.matrix);
+    // Placement logic
+    function placeObject() {
+      if(!reticleObj.visible) return;
+      const ObjFactory = prototypes[prototypeType];
+      if (!ObjFactory) return;
+      const clone = ObjFactory();
+      clone.position.copy(reticleObj.position);
+      clone.quaternion.copy(reticleObj.quaternion);
       clone.userData = { type: prototypeType };
-      // initial scale (adjustable)
-      clone.scale.multiplyScalar(1);
-      scene.add(clone);
+      anchorGroup.add(clone);
       window.placedObjects.push(clone);
-
-      // auto-select the newly placed one
       selectObject(clone);
     }
 
+    // Touch select logic
     function selectObject(obj){
       if(window.selectedObject === obj) return;
-      // deselect previous
-      if(window.selectedObject) {
-        setOutline(window.selectedObject, false);
-      }
+      if(window.selectedObject) setOutline(window.selectedObject, false);
       window.selectedObject = obj;
       setOutline(obj, true);
     }
-
     function deselect(){
-      if(window.selectedObject){ setOutline(window.selectedObject, false); window.selectedObject = null; }
+      if(window.selectedObject) { setOutline(window.selectedObject, false); window.selectedObject = null; }
     }
-
     function setOutline(obj, on){
       if(!obj) return;
-      // simple visual: add small ring under object when selected
       if(on){
         if(!obj.userData._selectRing){
           const r = new THREE.RingGeometry(0.11,0.13,32).rotateX(-Math.PI/2);
@@ -235,29 +194,27 @@
         if(obj.userData._selectRing){ obj.remove(obj.userData._selectRing); delete obj.userData._selectRing; }
       }
     }
+    function resetScene(){
+      for(const o of window.placedObjects){ anchorGroup.remove(o); }
+      window.placedObjects.length = 0;
+      deselect();
+    }
+    function snapshot(){
+      const data = renderer.domElement.toDataURL('image/png');
+      const w = window.open('about:blank');
+      w.document.write('<img src="'+data+'" style="width:100%"/>');
+    }
 
-    // touch gesture implementation (pinch scale + rotate) -------------------------------------
+    // Simple touch gesture for rotate/scale/select (similar logic as cũ)
     function setupTouchGestures(){
-      let ongoingTouches = [];
+      let lastTouch = null;
       let lastDist = null;
       let lastAngle = null;
-      let isDragging = false;
-      let lastTouch = null;
-
-      function getTouches(evt){
-        return Array.from(evt.touches || []);
-      }
-
-      function dist(a,b){
-        const dx = a.clientX - b.clientX; const dy = a.clientY - b.clientY; return Math.hypot(dx,dy);
-      }
-      function angle(a,b){ return Math.atan2(b.clientY-a.clientY, b.clientX-a.clientX); }
 
       window.addEventListener('touchstart', (e)=>{
-        const touches = getTouches(e);
+        const touches = e.touches;
         if(touches.length===1){
           lastTouch = touches[0];
-          // try to select object under touch (raycast)
           const sel = pickObject(touches[0]);
           if(sel){ selectObject(sel); } else { deselect(); }
         }
@@ -268,112 +225,75 @@
       }, {passive:true});
 
       window.addEventListener('touchmove', (e)=>{
-        const touches = getTouches(e);
-        if(!window.selectedObject) return; // nothing to manipulate
-
-        if(touches.length===1){
-          // rotate by horizontal movement
+        const touches = e.touches;
+        if(!window.selectedObject) return;
+        if(touches.length===1 && lastTouch){
           const t = touches[0];
-          if(lastTouch){
-            const dx = t.clientX - lastTouch.clientX;
-            const rotY = dx * 0.005; // sensitivity
-            window.selectedObject.rotation.y -= rotY;
-          }
+          const dx = t.clientX - lastTouch.clientX;
+          const rotY = dx * 0.005;
+          window.selectedObject.rotation.y -= rotY;
           lastTouch = t;
-        } else if(touches.length===2){
+        } else if(touches.length===2 && lastDist && lastAngle){
           const d = dist(touches[0], touches[1]);
           const a = angle(touches[0], touches[1]);
-          // scale
-          if(lastDist){
-            const scaleFactor = d / lastDist;
-            window.selectedObject.scale.multiplyScalar(scaleFactor);
-          }
-          // rotate around Y by angle difference
-          if(lastAngle){
-            const da = a - lastAngle;
-            window.selectedObject.rotation.y -= da;
-          }
+          const scaleFactor = d / lastDist;
+          window.selectedObject.scale.multiplyScalar(scaleFactor);
+          window.selectedObject.rotation.y -= (a - lastAngle);
           lastDist = d; lastAngle = a;
         }
       }, {passive:true});
-
       window.addEventListener('touchend', (e)=>{
         lastDist = null; lastAngle = null; lastTouch = null;
       });
     }
+    function dist(a,b){
+      const dx = a.clientX - b.clientX; const dy = a.clientY - b.clientY; return Math.hypot(dx,dy);
+    }
+    function angle(a,b){ return Math.atan2(b.clientY-a.clientY, b.clientX-a.clientX); }
 
-    // Raycast pick from touch -> intersects placed objects ------------------------------------
+    // Picks placed object under touch via raycast
     const raycaster = new THREE.Raycaster();
-    const tempV = new THREE.Vector2();
     function pickObject(touch){
       const x = (touch.clientX / window.innerWidth) * 2 - 1;
       const y = - (touch.clientY / window.innerHeight) * 2 + 1;
-      tempV.set(x,y);
-      raycaster.setFromCamera(tempV, camera);
-      // gather intersects with placedObjects
-      const all = window.placedObjects.slice().reverse(); // newest first
-      const intersects = raycaster.intersectObjects(all, true);
+      raycaster.setFromCamera({x,y}, camera);
+      const list = window.placedObjects.slice().reverse();
+      const intersects = raycaster.intersectObjects(list, true);
+      let obj = null;
       if(intersects.length>0){
-        // find top parent placed object
-        let obj = intersects[0].object;
-        while(obj && !window.placedObjects.includes(obj)){
-          obj = obj.parent;
-        }
-        return obj || null;
+        obj = intersects[0].object;
+        while(obj && !window.placedObjects.includes(obj)){ obj = obj.parent; }
       }
-      return null;
+      return obj || null;
     }
 
-    // Reset scene
-    function resetScene(){
-      for(const o of window.placedObjects){ scene.remove(o); }
-      window.placedObjects.length = 0;
-      deselect();
-    }
-
-    // Snapshot
-    function snapshot(){
-      const data = renderer.domElement.toDataURL('image/png');
-      const w = window.open('about:blank');
-      w.document.write('<img src="'+data+'" style="width:100%"/>');
-    }
-
-    // Render loop + hit test handling --------------------------------------------------------
-    function render(timestamp, frame){
-      if(frame){
-        const session = renderer.xr.getSession();
-        // Fix: add event listener for session end (defense-in-depth, in case sessionend event missed above)
-        if(session && !session._hasEndListener){
-          session.addEventListener('end', ()=>{
-            hitTestSource = null;
-            localSpace = null;
-            if (reticle) reticle.visible = false;
-          });
-          session._hasEndListener = true;
-        }
-
-        if(!hitTestSource){
-          session.requestReferenceSpace('viewer').then((ref)=>{
-            session.requestHitTestSource({ space: ref }).then((source)=>{ hitTestSource = source; });
-          });
-          session.requestReferenceSpace('local').then((ref)=>{ localSpace = ref; });
-        }
-
-        if(hitTestSource && localSpace){
-          const hits = frame.getHitTestResults(hitTestSource);
-          if(hits.length){
-            const hit = hits[0];
-            const pose = hit.getPose(localSpace);
-            reticle.visible = true;
-            reticle.matrix.fromArray(pose.transform.matrix);
-          } else {
-            reticle.visible = false;
-          }
-        }
+    // Tap detection for object placement
+    renderer.domElement.addEventListener('click', (e) => {
+      // Only place object if tap/click not on object (i.e. background)
+      if(!pickObject(e)) {
+        raycastGround();
+        placeObject();
       }
+    });
+
+    // Main render loop
+    function animate() {
+      pipeline.processGL();
+      zapparCamera.updateFrame();
+      camera.matrix.fromArray(zapparCamera.cameraPoseRaw());
+      camera.matrix.decompose(camera.position, camera.quaternion, camera.scale);
+      camera.updateMatrixWorld(true);
 
       renderer.render(scene, camera);
+      requestAnimationFrame(animate);
     }
+    animate();
+
+    // On startup, always try to show reticle
+    raycastGround();
+
+    // Ask for camera permissions immediately (Zappar will request for you)
+    // On iOS sẽ hiện popup xin quyền camera.
 
   </script>
 </body>
