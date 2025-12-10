@@ -168,6 +168,14 @@
         renderer.setSize(window.innerWidth, window.innerHeight);
       });
 
+      // --- Fix: Reset hitTestSource and localSpace when session ends ---
+      renderer.xr.addEventListener('sessionend', () => {
+        hitTestSource = null;
+        localSpace = null;
+        if (reticle) reticle.visible = false;
+      });
+      // ---------------------------------------------------------------
+
       renderer.setAnimationLoop(render);
     }
 
@@ -175,8 +183,16 @@
       if(!reticle.visible) return;
       // clone selected prototype
       const proto = prototypes[prototypeType];
-      const clone = proto.clone(true);
-      // ensure pivot correct
+      // Always clone from the "factory" instead of reusing current instance
+      let freshProto;
+      switch (prototypeType) {
+        case 'box': freshProto = makeBox(); break;
+        case 'chair': freshProto = makeChair(); break;
+        case 'table': freshProto = makeTable(); break;
+        case 'product': freshProto = makeProduct(); break;
+        default: freshProto = makeBox();
+      }
+      const clone = freshProto.clone(true);
       clone.position.setFromMatrixPosition(reticle.matrix);
       clone.quaternion.setFromRotationMatrix(reticle.matrix);
       clone.userData = { type: prototypeType };
@@ -326,6 +342,16 @@
     function render(timestamp, frame){
       if(frame){
         const session = renderer.xr.getSession();
+        // Fix: add event listener for session end (defense-in-depth, in case sessionend event missed above)
+        if(session && !session._hasEndListener){
+          session.addEventListener('end', ()=>{
+            hitTestSource = null;
+            localSpace = null;
+            if (reticle) reticle.visible = false;
+          });
+          session._hasEndListener = true;
+        }
+
         if(!hitTestSource){
           session.requestReferenceSpace('viewer').then((ref)=>{
             session.requestHitTestSource({ space: ref }).then((source)=>{ hitTestSource = source; });
